@@ -21,7 +21,8 @@ let state = {
     shipY: -0.8,
     time: 0,
     flares: [],
-    heliVisible: false // 헬리콥터가 화면에 보이는지 여부
+    heliVisible: false, // 헬리콥터가 화면에 보이는지 여부
+    debugMode: 0 // 디버그 모드: 0=정상, 1=전역ambient만, 2=조명별, 3=밝기값, 4=단계별
 };
 
 const MAX_LIGHTS = 10;
@@ -38,6 +39,49 @@ function createGeometry() {
         0,0,1, 0,0,1, 0,0,1,
         0,0,1, 0,0,1, 0,0,1
     ];
+
+    // 직각 삼각형: 위쪽(0.5, -0.5 ↔ 0.5, 0.5)와 왼쪽(-0.5, -0.5 ↔ -0.5, 0.5)가 평면
+    const trianglePositions = [
+        -0.5, -0.5, 0,   0.5, -0.5, 0,   -0.5, 0.5, 0
+    ];
+    const triangleNormals = [
+        0,0,1,   0,0,1,   0,0,1
+    ];
+    // 직각 삼각형 기본: 위쪽(0.5, -0.5 ↔ 0.5, 0.5)와 왼쪽(-0.5, -0.5 ↔ -0.5, 0.5)가 평면
+    const triangleBasePositions = [
+        -0.5, -0.5, 0,   0.5, -0.5, 0,   -0.5, 0.5, 0
+    ];
+    const triangleBaseNormals = [
+        0,0,1,   0,0,1,   0,0,1
+    ];
+
+    // 180도 회전된 삼각형 (정점을 미리 회전)
+    const triangle180Positions = [];
+    const triangle180Normals = [];
+    for(let i = 0; i < triangleBasePositions.length; i += 3) {
+        // 180도 회전: (x, y) -> (-x, -y)
+        triangle180Positions.push(
+            -triangleBasePositions[i],     // -x
+            -triangleBasePositions[i+1],   // -y
+            triangleBasePositions[i+2]     // z (그대로)
+        );
+        // 법선은 항상 [0, 0, 1]로 통일 (2D 렌더링에서는 Z축 법선)
+        triangle180Normals.push(0, 0, 1);
+    }
+
+    // 270도 회전된 삼각형 (정점을 미리 회전)
+    const triangle270Positions = [];
+    const triangle270Normals = [];
+    for(let i = 0; i < triangleBasePositions.length; i += 3) {
+        // 270도 회전: (x, y) -> (y, -x)
+        triangle270Positions.push(
+            triangleBasePositions[i+1],    // y -> x
+            -triangleBasePositions[i],     // -x -> y
+            triangleBasePositions[i+2]     // z (그대로)
+        );
+        // 법선은 항상 [0, 0, 1]로 통일 (180도와 동일하게)
+        triangle270Normals.push(0, 0, 1);
+    }
 
     // 2. 원 (헬기 동체용)
     let circlePos = [];
@@ -65,7 +109,10 @@ function createGeometry() {
     return {
         rect: createBuffers(rectPositions, rectNormals),
         circle: createBuffers(circlePos, circleNorm),
-        ocean: createBuffers(oceanPos, oceanNorm, true) // Strip 모드
+        ocean: createBuffers(oceanPos, oceanNorm, true), // Strip 모드
+        triangle: createBuffers(trianglePositions, triangleNormals),
+        triangle180: createBuffers(triangle180Positions, triangle180Normals),
+        triangle270: createBuffers(triangle270Positions, triangle270Normals),       
     };
 }
 
@@ -106,10 +153,12 @@ window.onload = function() {
         heliH: gl.getUniformLocation(program, "u_heliHeight"),
         moonPos: gl.getUniformLocation(program, "u_moonPosition"),
         numLights: gl.getUniformLocation(program, "u_numLights"),
+        debugMode: gl.getUniformLocation(program, "u_debugMode"),
         matAmb: gl.getUniformLocation(program, "u_material.ambient"),
         matDiff: gl.getUniformLocation(program, "u_material.diffuse"),
         matSpec: gl.getUniformLocation(program, "u_material.specular"),
         matShin: gl.getUniformLocation(program, "u_material.shininess"),
+        alpha: gl.getUniformLocation(program, "u_alpha"), // 투명도
     };
 
     for(let i=0; i<MAX_LIGHTS; i++) {
@@ -132,9 +181,17 @@ window.onload = function() {
     document.getElementById("btnTakeoff").onclick = () => setHeliState(STATE.TAKEOFF);
     document.getElementById("btnLanding").onclick = () => setHeliState(STATE.LANDING);
     document.getElementById("btnReset").onclick = resetSim;
+    document.getElementById("btnDebug").onclick = () => {
+        state.debugMode = (state.debugMode + 1) % 5;
+        const modes = ["정상", "전역Ambient만", "조명별 색상", "밝기값 시각화", "단계별 구분"];
+        setStatus(`디버그 모드: ${modes[state.debugMode]} (${state.debugMode})`);
+    };
     canvas.addEventListener("mousedown", spawnFlare);
 
     gl.enable(gl.DEPTH_TEST);
+    // Alpha blending 활성화 (투명도 사용)
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     requestAnimationFrame(loop);
 };
 
@@ -166,6 +223,8 @@ function loop(now) {
     gl.uniform3fv(uniforms.eye, EYE_POS);
     gl.uniform3fv(uniforms.heliPos, [state.heliPos.x, state.heliPos.y, state.heliPos.z]);
     gl.uniform1f(uniforms.heliH, state.heliPos.y);
+    // 디버그 모드: 0=정상, 1=전역ambient만, 2=조명별 색상, 3=밝기값 시각화, 4=단계별 구분
+    gl.uniform1i(uniforms.debugMode, state.debugMode || 0);
 
     // 조명 업데이트 및 업로드
     updateLights();
@@ -179,10 +238,10 @@ function loop(now) {
     });
 
     // === 그리기 ===
-    //밤하늘 배경
-    let mSky = mult(mat4(), translate(0, 0, 0));
+    //밤하늘 배경 (투명도 조절 가능) - Z 좌표를 뒤로 설정하여 다른 객체들이 위에 그려지도록
+    let mSky = mult(mat4(), translate(0, 0, -0.1)); // Z = -0.1로 설정 (배경은 뒤로)
     mSky = mult(mSky, scalem(viewWidth, viewSize, 1));
-    drawMesh(bufferInfo.rect, mSky, vp, [0.05, 0.08, 0.12], 0.0);
+    drawMesh(bufferInfo.rect, mSky, vp, [0.05, 0.08, 0.12], 1.0, false, 0.8); // alpha: 0.8 (0.0~1.0)
 
     // 0. 달 (Moon) - 먼저 그려서 배경에
     let mMoon = mult(mat4(), translate(MOON_POS[0], MOON_POS[1], MOON_POS[2]));
@@ -240,7 +299,7 @@ function loop(now) {
 
 // --- 객체 그리기 함수들 ---
 
-function drawMesh(geo, model, vp, color, shine=32.0,selfIlluminated=false) {
+function drawMesh(geo, model, vp, color, shine=32.0, selfIlluminated=false, alpha=1.0) {
     gl.bindBuffer(gl.ARRAY_BUFFER, geo.p);
     gl.vertexAttribPointer(gl.getAttribLocation(program, "a_position"), 3, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, geo.n);
@@ -261,24 +320,48 @@ function drawMesh(geo, model, vp, color, shine=32.0,selfIlluminated=false) {
         gl.uniform3fv(uniforms.matDiff, color);
         gl.uniform3fv(uniforms.matSpec, [0.0, 0.0, 0.0]); // 스펙큘러 없음
     } else {
-        gl.uniform3fv(uniforms.matAmb, [color[0]*0.4, color[1]*0.4, color[2]*0.4]);
-        gl.uniform3fv(uniforms.matDiff, color);
-        gl.uniform3fv(uniforms.matSpec, [0.8, 0.8, 0.8]); // 흰색 스펙큘러
+    gl.uniform3fv(uniforms.matAmb, [color[0]*0.4, color[1]*0.4, color[2]*0.4]);
+    gl.uniform3fv(uniforms.matDiff, color);
+    gl.uniform3fv(uniforms.matSpec, [0.8, 0.8, 0.8]); // 흰색 스펙큘러
     }
     gl.uniform1f(uniforms.matShin, shine);
+    gl.uniform1f(uniforms.alpha, alpha); // 투명도 설정
+
+    // 투명한 객체는 depth buffer에 기록하지 않음 (뒤의 객체가 보이도록)
+    if(alpha < 1.0) {
+        gl.depthMask(false); // depth write 비활성화
+    }
 
     gl.drawArrays(geo.mode, 0, geo.count);
+
+    // depth write 복원
+    if(alpha < 1.0) {
+        gl.depthMask(true); // depth write 활성화
+    }
 }
 
 function drawShip(mBase, vp) {
     // 선체
     let m = mult(mBase, scalem(2.0, 0.5, 1));
     drawMesh(bufferInfo.rect, m, vp, [0.3, 0.3, 0.35]);
+
+    
     
     // 갑판 (살짝 위)
     m = mult(mBase, translate(0, 0.26, 0));
     m = mult(m, scalem(1.8, 0.05, 1));
     drawMesh(bufferInfo.rect, m, vp, [0.2, 0.2, 0.2]);
+
+
+    // 왼쪽 삼각형 (선수) - 법선 방향 통일을 위해 회전 순서 조정
+    m = mult(mBase, translate(-1.2, -0.05, 0));
+    m = mult(m, scalem(0.6, 0.6, 1));
+    drawMesh(bufferInfo.triangle180, m, vp, [0.2, 0.2, 0.2]);
+
+    // 오른쪽 삼각형 (선수) - 같은 법선 방향을 유지하도록 회전 조정
+    m = mult(mBase, translate(1.2, -0.05, 0));
+    m = mult(m, scalem(0.6, 0.6, 1));
+    drawMesh(bufferInfo.triangle270, m, vp, [0.2, 0.2, 0.2]);
 
     // 함교 (오른쪽)
     m = mult(mBase, translate(0.6, 0.4, 0));
@@ -294,7 +377,7 @@ function drawShip(mBase, vp) {
     // 왼쪽 선미
     m = mult(mBase, translate(-0.8, 0.15, 0.02));
     m = mult(m, scalem(0.08, 0.08, 1));
-    drawMesh(bufferInfo.circle, m, vp, [1.0, 0.9, 0.6], 0.0); // 따뜻한 흰색, 자체 발광
+    drawMesh(bufferInfo.circle, m, vp, [1.0, 0.9, 0.6], 1.0); // 따뜻한 흰색, 자체 발광
     
     // 오른쪽 선미
     m = mult(mBase, translate(-0.8, -0.15, 0.02));
@@ -313,27 +396,97 @@ function drawShip(mBase, vp) {
 }
 
 function drawHelicopter(mBase, vp) {
-    // 동체
-    let m = mult(mBase, scalem(0.4, 0.35, 1));
+    // 동체 (메인)
+    let m = mult(mBase, scalem(0.4, 0.30, 0.5));
+    m = mult(m, translate(0, 0, -0.1));
     drawMesh(bufferInfo.circle, m, vp, [0.3, 0.4, 0.2]);
 
-    // 꼬리
-    m = mult(mBase, translate(-0.4, 0.1, 0));
+    // 동체 하단 (약간 더 어두운 색으로 깊이감)
+    m = mult(mBase, translate(0, -0.1, 0));
+    m = mult(m, scalem(0.35, 0.2, 1));
+    drawMesh(bufferInfo.circle, m, vp, [0.25, 0.35, 0.15]);
+
+    m = mult(mBase, translate(0, 0.1, 0));
+
+    // 조종석 창문 (투명한 느낌)
+    m = mult(mBase, translate(0.05, 0.17, 0.01));
+    m = mult(m, scalem(0.15, 0.12, 1));
+    drawMesh(bufferInfo.circle, m, vp, [0.1, 0.12, 0.2], 50.0);
+
+    // 착륙대/스키드 (왼쪽)
+    m = mult(mBase, translate(-0.15, -0.30, 0));
+    m = mult(m, scalem(0.15, 0.03, 1));
+    drawMesh(bufferInfo.rect, m, vp, [0.2, 0.25, 0.15]);
+
+    // 착륙대/스키드 (오른쪽)
+    m = mult(mBase, translate(0.15, -0.30, 0));
+    m = mult(m, scalem(0.15, 0.03, 1));
+    drawMesh(bufferInfo.rect, m, vp, [0.2, 0.25, 0.15]);
+
+    // 착륙대 연결부 (동체와 연결)
+    m = mult(mBase, translate(-0.15, -0.2, 0));
+    m = mult(m, scalem(0.02, 0.08, 1));
+    drawMesh(bufferInfo.rect, m, vp, [0.15, 0.2, 0.1]);
+    m = mult(mBase, translate(0.15, -0.2, 0));
+    m = mult(m, scalem(0.02, 0.08, 1));
+    drawMesh(bufferInfo.rect, m, vp, [0.15, 0.2, 0.1]);
+
+    // 꼬리 빔 (메인)
+    m = mult(mBase, translate(-0.4, 0.0, 0));
     m = mult(m, rotate(0.2 * 180/Math.PI, [0, 0, 1]));
     m = mult(m, scalem(0.6, 0.08, 1));
     drawMesh(bufferInfo.rect, m, vp, [0.25, 0.35, 0.15]);
 
-    // 메인 로터 (회전)
+    // 꼬리 빔 상단 (디테일)
+    m = mult(mBase, translate(-0.5, 0.05, 0));
+    m = mult(m, rotate(0.2 * 180/Math.PI, [0, 0, 1]));
+    m = mult(m, scalem(0.3, 0.05, 1));
+    drawMesh(bufferInfo.rect, m, vp, [0.2, 0.3, 0.12]);
+
+    // 메인 로터 허브 (중심)
     m = mult(mBase, translate(0, 0.2, 0));
-    let scaleY = Math.sin(state.rotorAngle) * 0.1 + 0.02; // 얇아졌다 두꺼워졌다
-    m = mult(m, scalem(1.2, Math.max(0.02, Math.abs(scaleY)), 1));
+    m = mult(m, scalem(0.08, 0.08, 1));
+    drawMesh(bufferInfo.circle, m, vp, [0.15, 0.2, 0.1]);
+
+    // 메인 로터 블레이드는 "앞뒤 피칭 진동"만 보이게: 360도 회전(X), 항상 앞뒤로만 미세하게 움직임
+    // 2D 렌더링에서는 X축 회전이 보이지 않으므로, 블레이드 두께와 위치로 피칭 표현
+    
+    // 피칭 각도(라디안, ±10도 = ±0.175 라디안)
+    let bladePitchRad = Math.sin(state.time * 14) * (10 * Math.PI / 180); // ±10도를 라디안으로
+    // 피칭에 따른 블레이드 두께 변화 (피칭이 클수록 두껍게 보임)
+    let bladeThickness = 0.02 + Math.abs(bladePitchRad) * 0.3; // 기본 0.08 + 피칭에 따른 변화
+    // 피칭에 따른 Y 위치 미세 조정 (앞뒤 움직임 표현)
+    let bladeYOffset = bladePitchRad * 0.1; // 피칭에 따라 위아래로 미세하게 이동
+
+    // 메인 로터 블레이드 1 (수평, 피칭 효과)
+    m = mult(mBase, translate(0, 0.3 + bladeYOffset, 0));
+    m = mult(m, rotate(185, [0, 0, 1]));
+    m = mult(m, scalem(1.1, bladeThickness, 1));
     drawMesh(bufferInfo.rect, m, vp, [0.1, 0.1, 0.1]);
 
-    // 테일 로터
-    m = mult(mBase, translate(-0.7, 0.2, 0.01));
+    // 메인 로터 블레이드 2 (정반대, 반대 피칭)
+    m = mult(mBase, translate(0, 0.3 - bladeYOffset, 0)); // 반대 방향 Y 오프셋
+    m = mult(m, rotate(175, [0, 0, 1])); // 수평 반대 방향 (180도, Z축 회전 - 2D에서 보임)
+    m = mult(m, scalem(1.1, bladeThickness, 1));
+    drawMesh(bufferInfo.rect, m, vp, [0.1, 0.1, 0.1]);
+
+    // 테일 로터 허브
+    m = mult(mBase, translate(-0.7, 0.0, 0.01));
+    m = mult(m, scalem(0.06, 0.06, 1));
+    drawMesh(bufferInfo.circle, m, vp, [0.15, 0.2, 0.1]);
+
+    // 테일 로터 (회전)
+    m = mult(mBase, translate(-0.7, 0.0, 0.01));
+    m = mult(m, rotate(state.rotorAngle * 1.5, [0, 0, 1]));
     let scaleX = Math.cos(state.rotorAngle*1.5) * 0.1 + 0.02;
     m = mult(m, scalem(0.05, 0.3, 1));
     drawMesh(bufferInfo.rect, m, vp, [0.2, 0.2, 0.2]);
+
+    // 전면 조명 (헬리콥터 앞쪽)
+    m = mult(mBase, translate(0.3, 0.01, 0.01));
+    m = mult(m, scalem(0.05, 0.05, 1));
+    drawMesh(bufferInfo.circle, m, vp, [1.0, 0.95, 0.8], 0.0, true); // 자체 발광
+
 }
 
 
@@ -362,7 +515,7 @@ function updateLogic() {
                     state.heliPos.x = state.heliTarget.x;
                     state.heliVisible = false; // 화면 밖으로 사라짐
                     setStatus("이륙 완료 - 화면 밖으로 이동");
-                }
+            }
         }
     } else if (state.heliMode === STATE.HOVERING) {
             // 호버링 중: 목표 위치로 이동
@@ -428,13 +581,14 @@ function updateLights() {
         });
     }
 
-    // 3. 함선 고정 조명들 (Point) - 깜박임 없이 고정
+    // 3. 함선 고정 조명들 (Point) - 깜박임 없이 고정 (강도 감소)
     let shipX = 1.0;
     let shipY = state.shipY;
-    lights.push({ type: 1, pos: [shipX - 0.8, shipY + 0.15, 0.0], col: [1.0, 0.9, 0.6], att: 1.0 }); // 왼쪽 선미 (2D: Z = 0)
-    lights.push({ type: 1, pos: [shipX - 0.8, shipY - 0.15, 0.0], col: [1.0, 0.9, 0.6], att: 1.0 }); // 오른쪽 선미 (2D: Z = 0)
-    lights.push({ type: 1, pos: [shipX + 0.4, shipY + 0.3, 0.0], col: [1.0, 0.9, 0.6], att: 1.0 }); // 함교 왼쪽 (2D: Z = 0)
-    lights.push({ type: 1, pos: [shipX + 0.8, shipY + 0.3, 0.0], col: [1.0, 0.9, 0.6], att: 1.0 }); // 함교 오른쪽 (2D: Z = 0)
+    let shipLightIntensity = 0.4; // 조명 강도 감소 (1.0 -> 0.4)
+    lights.push({ type: 1, pos: [shipX - 0.8, shipY + 0.15, 0.0], col: [1.0 * shipLightIntensity, 0.9 * shipLightIntensity, 0.6 * shipLightIntensity], att: 1.0 }); // 왼쪽 선미 (2D: Z = 0)
+    lights.push({ type: 1, pos: [shipX - 0.8, shipY - 0.15, 0.0], col: [1.0 * shipLightIntensity, 0.9 * shipLightIntensity, 0.6 * shipLightIntensity], att: 1.0 }); // 오른쪽 선미 (2D: Z = 0)
+    lights.push({ type: 1, pos: [shipX + 0.4, shipY + 0.3, 0.0], col: [1.0 * shipLightIntensity, 0.9 * shipLightIntensity, 0.6 * shipLightIntensity], att: 1.0 }); // 함교 왼쪽 (2D: Z = 0)
+    lights.push({ type: 1, pos: [shipX + 0.8, shipY + 0.3, 0.0], col: [1.0 * shipLightIntensity, 0.9 * shipLightIntensity, 0.6 * shipLightIntensity], att: 1.0 }); // 함교 오른쪽 (2D: Z = 0)
 
     // 4. 조명탄 조명 효과
     state.flares.forEach(f => {
@@ -443,8 +597,8 @@ function updateLights() {
         let currentY = f.startY + (f.targetY - f.startY) * f.progress;
         
         if(f.progress < 1.0) {
-            // 이동 중: 조명탄 주위만 밝게 (작은 범위의 밝은 조명)
-            let lightIntensity = 2.0; // 밝게
+            // 이동 중: 조명탄 주위만 밝게 (작은 범위의 밝은 조명) - 강도 감소
+            let lightIntensity = 1.0; // 2.0 -> 1.0
             lights.push({ 
                 type: 1, 
                 pos: [currentX, currentY, 0.0], // 조명탄 위치
@@ -452,9 +606,9 @@ function updateLights() {
                 att: 1.0 
             });
         } else {
-            // 도착 후: 클릭 위치 주변을 더 밝게 렌더링 (넓은 범위)
+            // 도착 후: 클릭 위치 주변을 더 밝게 렌더링 (넓은 범위) - 강도 감소
             // 목표 위치에 도착했을 때
-            let lightIntensity = f.life * 3.0; // 더 밝게, life에 따라 서서히 감소
+            let lightIntensity = f.life * 1.5; // 3.0 -> 1.5, life에 따라 서서히 감소
             
             // 중심 조명 (가장 밝게)
             lights.push({ 
