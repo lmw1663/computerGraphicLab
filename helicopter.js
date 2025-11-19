@@ -179,12 +179,16 @@ function loop(now) {
     });
 
     // === 그리기 ===
+    //밤하늘 배경
+    let mSky = mult(mat4(), translate(0, 0, 0));
+    mSky = mult(mSky, scalem(viewWidth, viewSize, 1));
+    drawMesh(bufferInfo.rect, mSky, vp, [0.05, 0.08, 0.12], 0.0);
 
     // 0. 달 (Moon) - 먼저 그려서 배경에
     let mMoon = mult(mat4(), translate(MOON_POS[0], MOON_POS[1], MOON_POS[2]));
     mMoon = mult(mMoon, scalem(0.5, 0.5, 1));
     // 더 진한 노란색으로 변경 ([1.0, 0.85, 0.2]) 및 자체 발광(shine=0)
-    drawMesh(bufferInfo.circle, mMoon, vp, [1.0, 0.85, 0.2], 5.0); // 더 진한 노란색, 자체 발광
+    drawMesh(bufferInfo.circle, mMoon, vp, [1.0, 0.85, 0.2], 5.0, true); // 더 진한 노란색, 자체 발광
     gl.uniform3fv(uniforms.moonPos, MOON_POS);
     // 1. 바다 (Ocean)
     // 위치: y = -1.0 (화면 하단)
@@ -236,7 +240,7 @@ function loop(now) {
 
 // --- 객체 그리기 함수들 ---
 
-function drawMesh(geo, model, vp, color, shine=32.0) {
+function drawMesh(geo, model, vp, color, shine=32.0,selfIlluminated=false) {
     gl.bindBuffer(gl.ARRAY_BUFFER, geo.p);
     gl.vertexAttribPointer(gl.getAttribLocation(program, "a_position"), 3, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, geo.n);
@@ -252,9 +256,15 @@ function drawMesh(geo, model, vp, color, shine=32.0) {
 
     // 재질 설정 (단색 기반)
     //ambient조명 효과 달빛에 영향 없음,육안으로 영향을 받는 것은 헬리콥터 뿐
-    gl.uniform3fv(uniforms.matAmb, [color[0]*0.4, color[1]*0.4, color[2]*0.4]);
-    gl.uniform3fv(uniforms.matDiff, color);
-    gl.uniform3fv(uniforms.matSpec, [0.8, 0.8, 0.8]); // 흰색 스펙큘러
+    if(selfIlluminated) {
+        gl.uniform3fv(uniforms.matAmb, color); // ambient를 색상 그대로
+        gl.uniform3fv(uniforms.matDiff, color);
+        gl.uniform3fv(uniforms.matSpec, [0.0, 0.0, 0.0]); // 스펙큘러 없음
+    } else {
+        gl.uniform3fv(uniforms.matAmb, [color[0]*0.4, color[1]*0.4, color[2]*0.4]);
+        gl.uniform3fv(uniforms.matDiff, color);
+        gl.uniform3fv(uniforms.matSpec, [0.8, 0.8, 0.8]); // 흰색 스펙큘러
+    }
     gl.uniform1f(uniforms.matShin, shine);
 
     gl.drawArrays(geo.mode, 0, geo.count);

@@ -110,6 +110,7 @@ uniform Light u_lights[MAX_LIGHTS];
 uniform int u_numLights;
 uniform vec3 u_eyePosition;
 uniform vec3 u_moonPosition;
+uniform vec3 u_globalAmbient; // 전역 ambient 조명
 
 varying vec3 v_position;
 varying vec3 v_normal;
@@ -135,9 +136,6 @@ vec3 calculateLight(Light light, vec3 normal, vec3 viewDir) {
         }
     }
 
-    // Ambient (주변광) - 항상 기본 밝기 보장
-    vec3 ambient = u_material.ambient * light.color * 0.3; 
-
     // Diffuse (확산광)
     float diff = max(dot(normal, lightDir), 0.0);
     vec3 diffuse = u_material.diffuse * light.color * diff;
@@ -147,15 +145,18 @@ vec3 calculateLight(Light light, vec3 normal, vec3 viewDir) {
     float spec = pow(max(dot(normal, halfDir), 0.0), u_material.shininess);
     vec3 specular = u_material.specular * light.color * spec;
 
-    return (ambient + diffuse + specular) * attenuation;
+    // Ambient는 제거하고 diffuse와 specular만 반환 (전역 ambient는 main에서 처리)
+    return (diffuse + specular) * attenuation;
 }
 
 void main() {
     vec3 normal = normalize(v_normal);
     vec3 viewDir = normalize(u_eyePosition - v_position);
 
-    vec3 finalColor = vec3(0.0);
+    // 전역 Ambient 조명 (한 번만 계산, 조명 개수와 무관)
+    vec3 finalColor = u_globalAmbient * u_material.ambient;
 
+    // 각 조명의 Diffuse와 Specular 합산
     for (int i = 0; i < MAX_LIGHTS; ++i) {
         if (i >= u_numLights) break;
         finalColor += calculateLight(u_lights[i], normal, viewDir);
