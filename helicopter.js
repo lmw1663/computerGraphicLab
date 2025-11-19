@@ -22,11 +22,21 @@ let state = {
     time: 0,
     flares: [],
     heliVisible: false, // 헬리콥터가 화면에 보이는지 여부
-    debugMode: 0 // 디버그 모드: 0=정상, 1=전역ambient만, 2=조명별, 3=밝기값, 4=단계별
+    debugMode: 0, // 디버그 모드: 0=정상, 1=전역ambient만, 2=조명별, 3=밝기값, 4=단계별
+    flareExploded: false // 조명탄이 터졌는지 여부
 };
 
 const MAX_LIGHTS = 10;
 let lights = [];
+
+// 조명 활성화 상태
+let lightStates = {
+    helicopter: true,       // 헬기 하단 조명
+    ship1: true,            // 함선 조명 1 (왼쪽 선미)
+    ship4: true,            // 함선 조명 4 (함교 오른쪽)
+    verticalLight: true,    // 위에서 바다로 수직 조명
+    flares: true            // 조명탄 조명
+};
 
 // --- 지오메트리 데이터 생성 ---
 function createGeometry() {
@@ -187,6 +197,16 @@ window.onload = function() {
         setStatus(`디버그 모드: ${modes[state.debugMode]} (${state.debugMode})`);
     };
     canvas.addEventListener("mousedown", spawnFlare);
+    
+    // 조명 토글 버튼 이벤트 연결
+    document.getElementById("btnHelicopter").onclick = () => toggleLight("helicopter", "btnHelicopter");
+    document.getElementById("btnShip1").onclick = () => toggleLight("ship1", "btnShip1");
+    document.getElementById("btnShip4").onclick = () => toggleLight("ship4", "btnShip4");
+    document.getElementById("btnVerticalLight").onclick = () => toggleLight("verticalLight", "btnVerticalLight");
+    document.getElementById("btnFlares").onclick = () => toggleLight("flares", "btnFlares");
+    
+    // 초기 버튼 상태 업데이트
+    updateButtonStates();
 
     gl.enable(gl.DEPTH_TEST);
     // Alpha blending 활성화 (투명도 사용)
@@ -200,7 +220,7 @@ function resizeCanvas() {
     canvas.height = window.innerHeight;
     if(gl) gl.viewport(0, 0, canvas.width, canvas.height);
 }
-const MOON_POS = [3.0, 2.2, 0.0]; // 2D 렌더링: Z = 0, 왼쪽 위 모서리 근처 
+const MOON_POS = [0.0, 2.2, 0.0]; // 2D 렌더링: Z = 0, 왼쪽 위 모서리 근처 
 // --- 렌더링 루프 ---
 function loop(now) {
     state.time = now * 0.001;
@@ -549,6 +569,11 @@ function updateLogic() {
         if(f.progress >= 1.0) {
             // 목표 위치에 도착한 후 서서히 사라짐
             f.life -= 0.008;
+            
+            // 조명탄이 도착해서 터졌음을 표시
+            if(!state.flareExploded) {
+                state.flareExploded = true;
+            }
         } else {
             // 이동 중에는 생명력 유지
             f.life = 1.0;
@@ -556,18 +581,29 @@ function updateLogic() {
         
         if(f.life <= 0) state.flares.splice(i, 1);
     }
+    
+    // 조명탄이 터진 후 헬리콥터 등장
+    if(state.flareExploded && !state.heliVisible) {
+        const aspect = canvas.width / canvas.height;
+        const viewSize = 6.0;
+        const viewWidth = Math.max(viewSize * aspect, 6.0);
+        
+        // 왼쪽 화면 밖에서 시작
+        state.heliPos.x = -viewWidth/2 - 2.0;
+        state.heliPos.y = 2.5;
+        // 목표 위치: 왼쪽 위 모서리 근처
+        state.heliTarget.x = -2.5;
+        state.heliTarget.y = 2.5;
+        state.heliMode = STATE.HOVERING;
+        state.heliVisible = true;
+    }
 }
 
 function updateLights() {
     lights = [];
 
-    // 1. 달빛 (Directional) - 달 위치에서 오는 방향광
-    // 2D 렌더링: 달에서 바다로 향하는 방향 (Z 좌표 무시)
-    let moonToSea = normalize([-MOON_POS[0], -MOON_POS[1], 0.0]); // 달에서 원점(바다)으로 향하는 방향
-    lights.push({ type: 0, pos: moonToSea, col: [0.5, 0.5, 0.6], att: 0.0 }); // 은은한 달빛
-
-    // 2. 헬기 하단 조명 (Point) - 바닥을 비춤 (헬리콥터가 보일 때만)
-    if(state.heliVisible) {
+    // 1. 헬기 하단 조명 (Point) - 바닥을 비춤 (헬리콥터가 보일 때만)
+    if(lightStates.helicopter && state.heliVisible) {
         // 헬리콥터 바로 아래에 위치하고, 더 자연스러운 조명 효과를 위해 조정
         let heliLightY = state.heliPos.y - 0.15; // 헬리콥터 바로 아래
         let heliLightZ = 0.0; // 바닥과 같은 평면
@@ -581,62 +617,81 @@ function updateLights() {
         });
     }
 
-    // 3. 함선 고정 조명들 (Point) - 깜박임 없이 고정 (강도 감소)
+    // 2. 함선 고정 조명들 (Point) - 깜박임 없이 고정 (강도 감소)
     let shipX = 1.0;
     let shipY = state.shipY;
     let shipLightIntensity = 0.4; // 조명 강도 감소 (1.0 -> 0.4)
-    lights.push({ type: 1, pos: [shipX - 0.8, shipY + 0.15, 0.0], col: [1.0 * shipLightIntensity, 0.9 * shipLightIntensity, 0.6 * shipLightIntensity], att: 1.0 }); // 왼쪽 선미 (2D: Z = 0)
-    lights.push({ type: 1, pos: [shipX - 0.8, shipY - 0.15, 0.0], col: [1.0 * shipLightIntensity, 0.9 * shipLightIntensity, 0.6 * shipLightIntensity], att: 1.0 }); // 오른쪽 선미 (2D: Z = 0)
-    lights.push({ type: 1, pos: [shipX + 0.4, shipY + 0.3, 0.0], col: [1.0 * shipLightIntensity, 0.9 * shipLightIntensity, 0.6 * shipLightIntensity], att: 1.0 }); // 함교 왼쪽 (2D: Z = 0)
-    lights.push({ type: 1, pos: [shipX + 0.8, shipY + 0.3, 0.0], col: [1.0 * shipLightIntensity, 0.9 * shipLightIntensity, 0.6 * shipLightIntensity], att: 1.0 }); // 함교 오른쪽 (2D: Z = 0)
+    if(lightStates.ship1) {
+        lights.push({ type: 1, pos: [shipX - 0.8, shipY + 0.15, 0.0], col: [1.0 * shipLightIntensity, 0.9 * shipLightIntensity, 0.6 * shipLightIntensity], att: 1.0 }); // 왼쪽 선미 (2D: Z = 0)
+    }
+    if(lightStates.ship4) {
+        lights.push({ type: 1, pos: [shipX + 0.8, shipY + 0.3, 0.0], col: [1.0 * shipLightIntensity, 0.9 * shipLightIntensity, 0.6 * shipLightIntensity], att: 1.0 }); // 함교 오른쪽 (2D: Z = 0)
+    }
+
+    // 3. 달 바로 아래만 비추는 수직 조명
+    if(lightStates.verticalLight) {
+        // 달 바로 아래에 집중된 조명 (하나만, 강한 감쇠)
+        let verticalLightIntensity = 0.3; // 밝기 절반 (0.6 -> 0.3)
+        
+        // 달 바로 아래에 조명 배치 (y 좌표를 달보다 낮게)
+        let moonX = MOON_POS[0]; // 달의 x 좌표
+        lights.push({ 
+            type: 1, 
+            pos: [moonX, 2.2, 0.0], // 달 바로 아래
+            col: [1.0 * verticalLightIntensity, 0.9 * verticalLightIntensity, 0.6 * verticalLightIntensity], // 배 조명과 같은 색상
+            att: 2.0  // 강한 감쇠로 범위를 좁게 (2.0 = 강한 감쇠)
+        });
+    }
 
     // 4. 조명탄 조명 효과
-    state.flares.forEach(f => {
-        // 배에서 목표 위치로 보간
-        let currentX = f.startX + (f.targetX - f.startX) * f.progress;
-        let currentY = f.startY + (f.targetY - f.startY) * f.progress;
-        
-        if(f.progress < 1.0) {
-            // 이동 중: 조명탄 주위만 밝게 (작은 범위의 밝은 조명) - 강도 감소
-            let lightIntensity = 1.0; // 2.0 -> 1.0
-            lights.push({ 
-                type: 1, 
-                pos: [currentX, currentY, 0.0], // 조명탄 위치
-                col: [1.0 * lightIntensity, 0.3 * lightIntensity, 0.1 * lightIntensity], // 빨간색 계열
-                att: 1.0 
-            });
-        } else {
-            // 도착 후: 클릭 위치 주변을 더 밝게 렌더링 (넓은 범위) - 강도 감소
-            // 목표 위치에 도착했을 때
-            let lightIntensity = f.life * 1.5; // 3.0 -> 1.5, life에 따라 서서히 감소
+    if(lightStates.flares) {
+        state.flares.forEach(f => {
+            // 배에서 목표 위치로 보간
+            let currentX = f.startX + (f.targetX - f.startX) * f.progress;
+            let currentY = f.startY + (f.targetY - f.startY) * f.progress;
             
-            // 중심 조명 (가장 밝게)
-            lights.push({ 
-                type: 1, 
-                pos: [f.targetX, f.targetY, 0.0], // 목표 위치
-                col: [1.0 * lightIntensity, 0.3 * lightIntensity, 0.1 * lightIntensity], // 빨간색 계열
-                att: 1.0 
-            });
-            
-            // 주변 조명들: 더 넓은 범위를 밝게 (4방향으로 배치)
-            let radius = 0.4; // 주변 조명 반경
-            let positions = [
-                [f.targetX + radius, f.targetY, 0.0],      // 오른쪽
-                [f.targetX - radius, f.targetY, 0.0],      // 왼쪽
-                [f.targetX, f.targetY + radius, 0.0],      // 위
-                [f.targetX, f.targetY - radius, 0.0]       // 아래
-            ];
-            
-            positions.forEach(pos => {
+            if(f.progress < 1.0) {
+                // 이동 중: 조명탄 주위만 밝게 (작은 범위의 밝은 조명) - 강도 감소
+                let lightIntensity = 1.0; // 2.0 -> 1.0
                 lights.push({ 
                     type: 1, 
-                    pos: pos, 
-                    col: [0.6 * lightIntensity, 0.2 * lightIntensity, 0.05 * lightIntensity], // 주변 조명 (약간 어둡게)
+                    pos: [currentX, currentY, 0.0], // 조명탄 위치
+                    col: [1.0 * lightIntensity, 0.3 * lightIntensity, 0.1 * lightIntensity], // 빨간색 계열
                     att: 1.0 
                 });
-            });
-        }
-    });
+            } else {
+                // 도착 후: 클릭 위치 주변을 더 밝게 렌더링 (넓은 범위) - 강도 감소
+                // 목표 위치에 도착했을 때
+                let lightIntensity = f.life * 1.5; // 3.0 -> 1.5, life에 따라 서서히 감소
+                
+                // 중심 조명 (가장 밝게)
+                lights.push({ 
+                    type: 1, 
+                    pos: [f.targetX, f.targetY, 0.0], // 목표 위치
+                    col: [1.0 * lightIntensity, 0.3 * lightIntensity, 0.1 * lightIntensity], // 빨간색 계열
+                    att: 1.0 
+                });
+                
+                // 주변 조명들: 더 넓은 범위를 밝게 (4방향으로 배치)
+                let radius = 0.4; // 주변 조명 반경
+                let positions = [
+                    [f.targetX + radius, f.targetY, 0.0],      // 오른쪽
+                    [f.targetX - radius, f.targetY, 0.0],      // 왼쪽
+                    [f.targetX, f.targetY + radius, 0.0],      // 위
+                    [f.targetX, f.targetY - radius, 0.0]       // 아래
+                ];
+                
+                positions.forEach(pos => {
+                    lights.push({ 
+                        type: 1, 
+                        pos: pos, 
+                        col: [0.6 * lightIntensity, 0.2 * lightIntensity, 0.05 * lightIntensity], // 주변 조명 (약간 어둡게)
+                        att: 1.0 
+                    });
+                });
+            }
+        });
+    }
 }
 
 // 벡터 정규화 헬퍼 함수
@@ -678,10 +733,35 @@ function resetSim() {
     state.heliVisible = false; // 초기에는 숨김
     state.rotorAngle = 0;
     state.flares = [];
+    state.flareExploded = false; // 조명탄 터짐 상태 리셋
     setStatus("리셋됨");
 }
 
 function setStatus(msg) { document.getElementById("status").innerText = "상태: " + msg; }
+
+function toggleLight(lightName, buttonId) {
+    lightStates[lightName] = !lightStates[lightName];
+    updateButtonState(buttonId, lightStates[lightName]);
+}
+
+function updateButtonState(buttonId, isOn) {
+    const btn = document.getElementById(buttonId);
+    if(isOn) {
+        btn.style.background = "#444";
+        btn.style.opacity = "1.0";
+    } else {
+        btn.style.background = "#222";
+        btn.style.opacity = "0.5";
+    }
+}
+
+function updateButtonStates() {
+    updateButtonState("btnHelicopter", lightStates.helicopter);
+    updateButtonState("btnShip1", lightStates.ship1);
+    updateButtonState("btnShip4", lightStates.ship4);
+    updateButtonState("btnVerticalLight", lightStates.verticalLight);
+    updateButtonState("btnFlares", lightStates.flares);
+}
 
 function spawnFlare(e) {
     let r = canvas.getBoundingClientRect();
@@ -708,21 +788,7 @@ function spawnFlare(e) {
         time: 0.0      // 반짝임 효과를 위한 시간
     });
     
-    // 조명탄 발사 시 헬리콥터가 왼쪽 화면 밖에서 나타나서 목표 위치로 이동
-    if(!state.heliVisible) {
-        const aspect = canvas.width / canvas.height;
-        const viewSize = 6.0;
-        const viewWidth = Math.max(viewSize * aspect, 6.0);
-        
-        // 왼쪽 화면 밖에서 시작
-        state.heliPos.x = -viewWidth/2 - 2.0;
-        state.heliPos.y = 2.5;
-        // 목표 위치: 왼쪽 위 모서리 근처
-        state.heliTarget.x = -2.5;
-        state.heliTarget.y = 2.5;
-        state.heliMode = STATE.HOVERING;
-        state.heliVisible = true;
-    }
+    // 조명탄 발사 시에는 헬리콥터를 나타나게 하지 않음 (조명탄이 터진 후에 나타남)
 }
 
 // MV.js 함수들을 직접 사용
